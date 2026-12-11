@@ -6,6 +6,9 @@ listen_address: 0.0.0.0
 # shutdown_timeout: 10s    # how long open connections may finish after SIGTERM
 # udp_idle_timeout: 60s    # UDP sessions without traffic for this long are closed
 # udp_max_sessions: 4096   # concurrent UDP clients per rule
+# max_connections: 4096    # open TCP connections, all rules together
+# max_connections_per_ip: 64  # per client (IPv6: per /64), TCP and UDP
+# tcp_idle_timeout: 1h     # close TCP connections without traffic for this long
 
 forwards:
   - name: ssh-vm-101
@@ -22,6 +25,7 @@ forwards:
     target_host: 192.168.100.102
     target_port: 80
     tls: true
+    # proxy_protocol: v1   # pass the real client IP; the VM service must expect it
 
   - name: game-vm-103
     protocol: udp

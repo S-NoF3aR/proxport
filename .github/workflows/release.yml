@@ -63,7 +63,7 @@ jobs:
 
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
               -trimpath \
-              -ldflags "-s -w -X main.version=${VERSION}" \
+              -ldflags "-w -X main.version=${VERSION}" \
               -o "build/${goos}_${goarch}/${binary_name}" ./cmd/proxport
 
             if [ "$goos" = "windows" ]; then

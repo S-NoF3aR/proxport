@@ -19,6 +19,9 @@ const (
 	defaultShutdownTimeout = 10 * time.Second
 	defaultUDPIdleTimeout  = 60 * time.Second
 	defaultUDPMaxSessions  = 4096
+	defaultMaxConnections  = 4096
+	defaultMaxConnsPerIP   = 64
+	defaultTCPIdleTimeout  = time.Hour
 
 	defaultProxmoxTLSCertFile = "/etc/pve/local/pveproxy-ssl.pem"
 	defaultProxmoxTLSKeyFile  = "/etc/pve/local/pveproxy-ssl.key"
@@ -30,6 +33,9 @@ type Config struct {
 	ShutdownTimeout Duration      `json:"shutdown_timeout"`
 	UDPIdleTimeout  Duration      `json:"udp_idle_timeout"`
 	UDPMaxSessions  int           `json:"udp_max_sessions"`
+	MaxConnections  int           `json:"max_connections"`
+	MaxConnsPerIP   int           `json:"max_connections_per_ip"`
+	TCPIdleTimeout  Duration      `json:"tcp_idle_timeout"`
 	Forwards        []ForwardRule `json:"forwards"`
 }
 
@@ -42,6 +48,10 @@ type ForwardRule struct {
 	TLSEnabled  bool   `json:"tls"`
 	TLSCertFile string `json:"tls_cert_file"`
 	TLSKeyFile  string `json:"tls_key_file"`
+
+	// ProxyProtocol sends a PROXY protocol header ("v1" or "v2") to the
+	// backend so it can see the real client address.
+	ProxyProtocol string `json:"proxy_protocol"`
 }
 
 // Duration accepts Go duration strings such as "5s" or "1m30s" in JSON.
@@ -132,17 +142,27 @@ func applyDefaults(cfg *Config) {
 	if cfg.UDPMaxSessions == 0 {
 		cfg.UDPMaxSessions = defaultUDPMaxSessions
 	}
+	if cfg.MaxConnections == 0 {
+		cfg.MaxConnections = defaultMaxConnections
+	}
+	if cfg.MaxConnsPerIP == 0 {
+		cfg.MaxConnsPerIP = defaultMaxConnsPerIP
+	}
+	if cfg.TCPIdleTimeout.Duration == 0 {
+		cfg.TCPIdleTimeout.Duration = defaultTCPIdleTimeout
+	}
 }
 
 func validateConfig(cfg *Config) error {
 	if net.ParseIP(cfg.ListenAddress) == nil {
 		return fmt.Errorf("listen_address must be a valid IP address, got %q", cfg.ListenAddress)
 	}
-	if cfg.DialTimeout.Duration < 0 || cfg.ShutdownTimeout.Duration < 0 || cfg.UDPIdleTimeout.Duration < 0 {
+	if cfg.DialTimeout.Duration < 0 || cfg.ShutdownTimeout.Duration < 0 ||
+		cfg.UDPIdleTimeout.Duration < 0 || cfg.TCPIdleTimeout.Duration < 0 {
 		return errors.New("timeouts must not be negative")
 	}
-	if cfg.UDPMaxSessions < 0 {
-		return errors.New("udp_max_sessions must not be negative")
+	if cfg.UDPMaxSessions < 0 || cfg.MaxConnections < 0 || cfg.MaxConnsPerIP < 0 {
+		return errors.New("udp_max_sessions, max_connections and max_connections_per_ip must not be negative")
 	}
 	if len(cfg.Forwards) == 0 {
 		return errors.New("config must contain at least one forward rule")
@@ -166,6 +186,15 @@ func validateConfig(cfg *Config) error {
 		}
 		if net.ParseIP(rule.TargetHost) == nil {
 			return fmt.Errorf("%s: target_host must be a valid IP address, got %q", label, rule.TargetHost)
+		}
+		rule.ProxyProtocol = strings.ToLower(strings.TrimSpace(rule.ProxyProtocol))
+		switch rule.ProxyProtocol {
+		case "", "v1", "v2":
+		default:
+			return fmt.Errorf("%s: proxy_protocol must be v1 or v2, got %q", label, rule.ProxyProtocol)
+		}
+		if rule.ProxyProtocol != "" && rule.Protocol != "tcp" {
+			return fmt.Errorf("%s: proxy_protocol is only supported for tcp rules", label)
 		}
 		if rule.hasTLS() {
 			if rule.Protocol != "tcp" {
@@ -340,6 +369,14 @@ func assignConfigField(cfg *Config, key, value string, lineNumber int) error {
 		target.Duration = duration
 		return nil
 	}
+	parseInt := func(target *int) error {
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("line %d: invalid %s %q", lineNumber, key, value)
+		}
+		*target = n
+		return nil
+	}
 
 	switch key {
 	case "listen_address":
@@ -350,12 +387,14 @@ func assignConfigField(cfg *Config, key, value string, lineNumber int) error {
 		return parseDuration(&cfg.ShutdownTimeout)
 	case "udp_idle_timeout":
 		return parseDuration(&cfg.UDPIdleTimeout)
+	case "tcp_idle_timeout":
+		return parseDuration(&cfg.TCPIdleTimeout)
 	case "udp_max_sessions":
-		n, err := strconv.Atoi(value)
-		if err != nil {
-			return fmt.Errorf("line %d: invalid udp_max_sessions %q", lineNumber, value)
-		}
-		cfg.UDPMaxSessions = n
+		return parseInt(&cfg.UDPMaxSessions)
+	case "max_connections":
+		return parseInt(&cfg.MaxConnections)
+	case "max_connections_per_ip":
+		return parseInt(&cfg.MaxConnsPerIP)
 	default:
 		return fmt.Errorf("line %d: unknown config key %q", lineNumber, key)
 	}
@@ -393,6 +432,8 @@ func assignForwardField(rule *ForwardRule, key, value string, lineNumber int) er
 		rule.TLSCertFile = value
 	case "tls_key_file":
 		rule.TLSKeyFile = value
+	case "proxy_protocol":
+		rule.ProxyProtocol = value
 	default:
 		return fmt.Errorf("line %d: unknown forward key %q", lineNumber, key)
 	}
