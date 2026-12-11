@@ -97,7 +97,10 @@ Fields:
 - `dial_timeout`: Timeout while connecting to the VM service, default `5s`
 - `shutdown_timeout`: How long open connections may finish after a shutdown signal, default `10s`
 - `udp_idle_timeout`: UDP sessions without traffic for this long are closed, default `60s`
-- `udp_max_sessions`: Maximum concurrent UDP clients per rule, default `4096`; packets from new clients are dropped beyond that
+- `udp_max_sessions`: Maximum concurrent UDP clients per rule, default `4096`. When full, a session whose client has sent only one packet is evicted to make room; if there is none, packets from new clients are dropped
+- `max_connections`: Maximum open TCP connections across all rules, default `4096`
+- `max_connections_per_ip`: Maximum open TCP connections, and UDP sessions per rule, from one client, default `64`. IPv6 clients are counted per `/64`
+- `tcp_idle_timeout`: TCP connections with no data in either direction for this long are closed, default `1h`. Use SSH's `ServerAliveInterval` or a similar keepalive for long idle sessions
 - `forwards[].name`: Friendly log label
 - `forwards[].protocol`: `tcp` or `udp`, defaults to `tcp`
 - `forwards[].listen_port`: Public port opened on the Proxmox host
@@ -106,6 +109,7 @@ Fields:
 - `forwards[].tls`: `true` enables TLS termination on TCP rules
 - `forwards[].tls_cert_file`: Optional certificate chain override for TLS termination on TCP rules
 - `forwards[].tls_key_file`: Optional private key override for TLS termination on TCP rules
+- `forwards[].proxy_protocol`: `v1` or `v2` sends a [PROXY protocol](https://www.haproxy.org/download/2.9/doc/proxy-protocol.txt) header to the VM with the real client address (TCP rules only). Only enable it if the VM service expects it
 
 Setting `tls_cert_file` or `tls_key_file` also enables TLS for that rule.
 
@@ -139,6 +143,48 @@ The proxport process must be able to read both certificate files. They are loade
 
 proxport completes the TLS handshake (10 second limit) before it connects to the VM, so port scanners and failed handshakes never reach the backend.
 
+## Real client IP (PROXY protocol)
+
+Without extra setup, the VM sees every connection coming from the Proxmox host, so IP-based protection on the VM (fail2ban, rate limits, allow-lists) cannot work. Set `proxy_protocol` on a rule to pass the real client address to the VM:
+
+```yaml
+- name: web
+  listen_port: 443
+  target_host: 192.168.100.102
+  target_port: 80
+  tls: true
+  proxy_protocol: v1
+```
+
+The service on the VM must be configured to expect the header, or it will see it as garbage at the start of every connection. Examples:
+
+- nginx: `listen 80 proxy_protocol;` plus `set_real_ip_from <proxmox host IP>; real_ip_header proxy_protocol;`
+- HAProxy: `bind :80 accept-proxy`
+- Traefik: `entryPoints.web.proxyProtocol.trustedIPs` with the Proxmox host IP
+
+OpenSSH does not support the PROXY protocol, so for SSH the client IP is only in proxport's log.
+
+## Security
+
+proxport does not inspect traffic, so exposing a service through it is about as risky as a NAT port forward to the VM. The main exposure is the services you forward to. Keep them patched and forward as little as possible.
+
+Built-in protections:
+
+- Connection limits in total and per client (`max_connections`, `max_connections_per_ip`) and an idle timeout (`tcp_idle_timeout`), so clients cannot exhaust the host by opening or holding connections.
+- The TLS handshake must finish within 10 seconds, before the VM is contacted.
+- UDP sessions are capped, and sessions from addresses that sent only one packet (typical for floods with fake source addresses) are evicted first.
+- Messages that attackers can trigger (failed handshakes, rejected connections) are rate-limited in the log.
+
+proxport cannot protect a UDP service that answers small requests with large replies from being abused for reflection attacks; that must be handled by the service itself.
+
+Recommended setup:
+
+- Keep the Proxmox web UI (port 8006) and the host's own SSH off the internet, ideally behind a VPN.
+- Use the Proxmox firewall so only the forwarded ports are open.
+- Don't expose SSH with password login.
+- Use `proxy_protocol` where the backend supports it, so the VM can block abusive clients.
+- Release binaries contain the Go version they were built with. A weekly CI job scans the latest release for known vulnerabilities; if it fails, tag a new release and update the host.
+
 ## Run
 
 ```bash
@@ -158,28 +204,55 @@ Other flags:
 
 ```ini
 [Unit]
-Description=TCP port forwarder for Proxmox VMs
-After=network-online.target
+Description=TCP/UDP port forwarder for Proxmox VMs
+After=network-online.target pve-cluster.service
 Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/proxport
+# -check also loads the TLS certificates, so permission problems show up here.
 ExecStartPre=/opt/proxport/proxport -check /opt/proxport/config.yaml
 ExecStart=/opt/proxport/proxport /opt/proxport/config.yaml
 Restart=on-failure
 RestartSec=3
 User=root
+
+# Runs as root (uid 0) but without root's other powers: the only capability
+# left is binding ports below 1024. Reading the Proxmox key still works,
+# because root owns it.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
-ProtectSystem=full
+LimitNOFILE=65536
+
+# Read-only view of the system, no access to devices, kernel or home dirs.
+ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-`root` is commonly needed when binding ports below `1024` such as `80` or `443`, and for reading the Proxmox private key in `/etc/pve/local`.
+The service runs as `root` but drops every capability except `CAP_NET_BIND_SERVICE` and sees the file system read-only. A bug in proxport then cannot be used to change the host, load kernel modules, or control VMs.
+
+If `ExecStartPre` fails with a permission error on the certificate, remove the `CapabilityBoundingSet` and `AmbientCapabilities` lines. Check the result with `systemd-analyze security proxport`.
 
 ## Notes for Proxmox
 
@@ -187,5 +260,5 @@ WantedBy=multi-user.target
 - Make sure the host can route to the VM IP addresses.
 - This proxy supports both TCP and UDP forwarding.
 - UDP forwarding keeps temporary per-client sessions so reply packets from the VM are routed back to the correct internet client.
-- The VM sees connections coming from the Proxmox host's internal IP, not the client's IP. Client addresses are in proxport's log.
+- The VM sees connections coming from the Proxmox host's internal IP, not the client's IP, unless the rule uses `proxy_protocol`. Client addresses are always in proxport's log.
 - Don't use `listen_port: 8006` (the Proxmox web UI) or other ports already used on the host.

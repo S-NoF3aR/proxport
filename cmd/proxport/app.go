@@ -17,7 +17,12 @@ type App struct {
 
 	listeners []io.Closer
 	certs     map[string]*certReloader
+	limiter   *connLimiter
 	wg        sync.WaitGroup
+
+	// noisy is for messages an attacker can trigger at will, such as failed
+	// TLS handshakes or rejected connections.
+	noisy *rateLimitedLog
 
 	// forceClose is cancelled when the shutdown grace period ends; open
 	// connections close themselves when it fires.
@@ -32,6 +37,8 @@ func NewApp(cfg Config, logger *log.Logger) *App {
 		cfg:         cfg,
 		logger:      logger,
 		certs:       map[string]*certReloader{},
+		limiter:     newConnLimiter(cfg.MaxConnections, cfg.MaxConnsPerIP),
+		noisy:       newRateLimitedLog(logger, 10*time.Second),
 		forceClose:  forceClose,
 		cancelForce: cancel,
 	}

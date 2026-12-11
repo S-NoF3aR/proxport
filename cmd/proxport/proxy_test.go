@@ -463,21 +463,42 @@ func TestUDPSessionLimit(t *testing.T) {
 	})
 
 	proxyAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(listenPort))
-	first, _ := net.Dial("udp", proxyAddr)
-	defer first.Close()
-	second, _ := net.Dial("udp", proxyAddr)
-	defer second.Close()
-
-	buf := make([]byte, 64)
-	_, _ = first.Write([]byte("1"))
-	_ = first.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := first.Read(buf); err != nil {
-		t.Fatalf("first client: %v", err)
+	dial := func() net.Conn {
+		conn, err := net.Dial("udp", proxyAddr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	answered := func(conn net.Conn, msg string, wait time.Duration) bool {
+		buf := make([]byte, 64)
+		_, _ = conn.Write([]byte(msg))
+		_ = conn.SetReadDeadline(time.Now().Add(wait))
+		_, err := conn.Read(buf)
+		return err == nil
 	}
 
-	_, _ = second.Write([]byte("2"))
-	_ = second.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-	if _, err := second.Read(buf); err == nil {
-		t.Fatal("second client should be dropped by the session limit")
+	// A client that sent only one packet is unconfirmed and gets evicted
+	// when a new client needs the slot.
+	oneShot := dial()
+	if !answered(oneShot, "1", 5*time.Second) {
+		t.Fatal("first client got no reply")
+	}
+	regular := dial()
+	if !answered(regular, "a", 5*time.Second) {
+		t.Fatal("new client was not let in by evicting the unconfirmed session")
+	}
+	if !answered(regular, "b", 5*time.Second) {
+		t.Fatal("second packet of the client got no reply")
+	}
+
+	// Now the only session is confirmed, so it is kept and new clients wait.
+	late := dial()
+	if answered(late, "x", 300*time.Millisecond) {
+		t.Fatal("new client should be dropped while the confirmed session is active")
+	}
+	if !answered(regular, "c", 5*time.Second) {
+		t.Fatal("confirmed client was evicted")
 	}
 }

@@ -1,0 +1,51 @@
+name: Vulnerability check
+
+# Checks for known vulnerabilities in Go and in the modules proxport uses.
+# - On pushes and PRs: scans the source with the current Go release.
+# - Weekly: scans the binary of the latest GitHub release. Release binaries
+#   contain the Go version they were built with, so this catches Go security
+#   fixes that need a new proxport release. If it fails, tag a new release.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Scan source
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  latest-release:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Download latest release binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern '*_linux_amd64.tar.gz' --dir release
+          tar -xzf release/*.tar.gz -C release ./proxport
+          go version release/proxport
+
+      - name: Scan release binary
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest -mode=binary release/proxport

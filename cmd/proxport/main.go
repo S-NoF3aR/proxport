@@ -45,6 +45,16 @@ func main() {
 		logger.Fatalf("failed to load config %s: %v", configPath, err)
 	}
 	if *checkOnly {
+		// Also load the certificates, so a missing or unreadable key shows
+		// up here (for example in systemd's ExecStartPre) and not at start.
+		for _, rule := range cfg.Forwards {
+			if !rule.hasTLS() {
+				continue
+			}
+			if _, err := newCertReloader(rule.TLSCertFile, rule.TLSKeyFile, logger); err != nil {
+				logger.Fatalf("rule %q: %v", rule.displayName(), err)
+			}
+		}
 		fmt.Printf("%s: OK (%d forward rules)\n", configPath, len(cfg.Forwards))
 		return
 	}
