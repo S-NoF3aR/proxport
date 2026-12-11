@@ -22,7 +22,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Run tests
-        run: go test ./...
+        run: go test -race ./...
 
       - name: Build release assets
         shell: bash
@@ -49,7 +49,10 @@ jobs:
             mkdir -p "build/${goos}_${goarch}"
             cp README.md config.example.yaml "build/${goos}_${goarch}/"
 
-            GOOS="$goos" GOARCH="$goarch" go build -o "build/${goos}_${goarch}/${binary_name}" ./cmd/proxport
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
+              -trimpath \
+              -ldflags "-s -w -X main.version=${VERSION}" \
+              -o "build/${goos}_${goarch}/${binary_name}" ./cmd/proxport
 
             if [ "$goos" = "windows" ]; then
               (

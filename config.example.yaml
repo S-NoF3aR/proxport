@@ -1,17 +1,28 @@
+# IP to listen on. 0.0.0.0 = all IPv4 addresses, :: = all IPv4 and IPv6 addresses.
 listen_address: 0.0.0.0
-dial_timeout: 5s
+
+# Optional settings (defaults shown):
+# dial_timeout: 5s         # timeout for connecting to a VM service
+# shutdown_timeout: 10s    # how long open connections may finish after SIGTERM
+# udp_idle_timeout: 60s    # UDP sessions without traffic for this long are closed
+# udp_max_sessions: 4096   # concurrent UDP clients per rule
+
 forwards:
   - name: ssh-vm-101
     protocol: tcp
     listen_port: 2222
     target_host: 192.168.100.101
     target_port: 22
+
+  # HTTPS on the host, plain HTTP to the VM. Uses the Proxmox certificate
+  # unless tls_cert_file / tls_key_file are set.
   - name: https-vm-102
     protocol: tcp
     listen_port: 443
     target_host: 192.168.100.102
     target_port: 80
     tls: true
+
   - name: game-vm-103
     protocol: udp
     listen_port: 27015
