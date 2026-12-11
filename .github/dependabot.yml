@@ -4,7 +4,20 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Let new releases settle for a few days before proposing them.
+    cooldown:
+      default-days: 3
+    # One PR per week for all minor/patch updates; majors get their own PR.
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 3
+    groups:
+      actions-minor-patch:
+        update-types: ["minor", "patch"]

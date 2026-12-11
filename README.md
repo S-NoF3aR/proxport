@@ -57,6 +57,12 @@ git push origin v0.1.0
 
 Each release includes packaged binaries for Linux `amd64`, Linux `arm64`, and Windows `amd64`, plus a `checksums.txt` file.
 
+Tag only commits that are already on `main`: the release workflow refuses tags that point anywhere else.
+
+## Dependency updates
+
+Dependabot checks Go modules and GitHub Actions weekly, waiting 3 days after a release before proposing it. Minor and patch updates are grouped into one PR per ecosystem, approved by the `Dependabot auto-merge` workflow and merged automatically once CI passes. Major updates get their own PR and wait for a manual review. The `go` version in `go.mod` is not updated by Dependabot; bump it when a Go release reaches end of life.
+
 ## Config
 
 Copy `config.example.yaml` to `config.yaml` and adjust the VM addresses and ports.
